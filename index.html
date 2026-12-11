@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="theme-color" content="#000000">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<title>呪術サッカー</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=DotGothic16&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="app">
+  <header id="hud">
+    <div class="score"><span class="tR">赤</span><b id="sR">0</b><i>-</i><b id="sB">0</b><span class="tB">青</span></div>
+    <div class="time" id="timeBox">TIME <b id="time">90</b></div>
+    <div class="energy" id="energyBox"><span>呪力</span><div class="bar"><i id="eFill"></i></div></div>
+    <button id="mute" aria-label="サウンド切替">♪</button>
+  </header>
+
+  <div id="screenWrap">
+    <canvas id="screen" width="256" height="224"></canvas>
+    <div id="msg" class="hidden"></div>
+    <div id="toast" class="hidden"></div>
+
+    <div id="title" class="overlay">
+      <h1>呪術サッカー</h1>
+      <p class="en">JUJUTSU SOCCER</p>
+      <p class="story">きみは場外の呪術師。<br>呪術で<span class="tB">青チーム</span>をじゃまして<br><span class="tR">赤チーム</span>を勝たせろ！</p>
+      <p class="tip">青の選手をタップでねらいを固定<br><span class="pc">PC: 矢印/WASD 移動・Z 呪弾・X 呪縛・C 領域展開</span></p>
+      <button id="startBtn" class="blink">スタート</button>
+    </div>
+
+    <div id="result" class="overlay hidden">
+      <h2 id="resTitle"></h2>
+      <p id="resScore"></p>
+      <p id="resText"></p>
+      <button id="againBtn">もう一度</button>
+    </div>
+  </div>
+
+  <div id="dpadArea" class="panel">
+    <div id="dpad" data-x="0" data-y="0">
+      <div class="bar h"></div><div class="bar v"></div>
+      <div class="arm up"></div><div class="arm down"></div><div class="arm left"></div><div class="arm right"></div>
+      <div class="hub"></div>
+    </div>
+    <label>場外を移動</label>
+  </div>
+
+  <div id="btnArea" class="panel">
+    <div class="btnWrap sp"><button id="btnSP" class="pill">SP</button><label>領域展開</label></div>
+    <div class="ab">
+      <div class="btnWrap b"><button id="btnB" class="round">B</button><label>呪縛</label></div>
+      <div class="btnWrap a"><button id="btnA" class="round">A</button><label>呪弾</label></div>
+    </div>
+  </div>
+</div>
+<script src="game.js"></script>
+</body>
+</html>

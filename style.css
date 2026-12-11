@@ -1,0 +1,160 @@
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { height: 100%; background: #000; overflow: hidden; overscroll-behavior: none; }
+body {
+  font-family: 'DotGothic16', ui-monospace, monospace;
+  color: #fcfcfc;
+  touch-action: none;
+  -webkit-user-select: none; user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+}
+button { font-family: inherit; touch-action: none; cursor: pointer; }
+label { pointer-events: none; }
+.hidden { display: none !important; }
+.tR { color: #f83800; }
+.tB { color: #3cbcfc; }
+
+/* ---------- レイアウト（縦持ち） ---------- */
+#app {
+  height: 100vh; height: 100dvh;
+  width: 100%; max-width: 560px; margin: 0 auto;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  grid-template-rows: auto auto 1fr;
+  grid-template-areas: "hud hud" "screen screen" "dpad btns";
+}
+
+#hud {
+  grid-area: hud;
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: calc(env(safe-area-inset-top) + 6px) 8px 6px;
+  font-size: 15px; line-height: 1;
+}
+#hud b { font-weight: normal; font-size: 18px; }
+#hud .score b { display: inline-block; min-width: 1.2em; text-align: center; }
+#hud .score i { font-style: normal; margin: 0 2px; }
+#hud .time.hurry b { color: #f83800; }
+.energy { display: flex; align-items: center; gap: 4px; }
+.energy .bar { width: 72px; height: 10px; border: 2px solid #fcfcfc; background: #000; }
+.energy .bar i { display: block; height: 100%; width: 0; background: #9878f8; }
+.energy.full .bar i { background: #f878f8; animation: flash .3s steps(2) infinite; }
+.energy.shake { animation: shake .2s steps(2) 2; }
+#mute { background: none; border: 2px solid #fcfcfc; color: #fcfcfc; width: 28px; height: 24px; font-size: 14px; }
+#mute.off { opacity: .35; }
+
+#screenWrap {
+  grid-area: screen;
+  position: relative; justify-self: center;
+  width: 100%;
+  max-width: calc((100vh - 250px) * 256 / 224);
+  max-width: calc((100dvh - 250px) * 256 / 224);
+  aspect-ratio: 256 / 224;
+  container-type: inline-size;
+  background: #000;
+}
+#screen {
+  display: block; width: 100%; height: 100%;
+  image-rendering: crisp-edges;
+  image-rendering: pixelated;
+}
+
+/* ---------- 画面上のオーバーレイ ---------- */
+.overlay {
+  position: absolute; inset: 0;
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 2.5cqw; padding: 4cqw;
+  background: rgba(0, 0, 0, .6);
+  text-align: center; font-size: 4.6cqw; line-height: 1.5;
+}
+.overlay h1 {
+  font-size: 12cqw; font-weight: normal; color: #f878f8; letter-spacing: .05em;
+  text-shadow: .8cqw .8cqw 0 #4428bc, -.4cqw -.4cqw 0 #000;
+}
+.overlay .en { font-size: 4cqw; color: #bcbcbc; letter-spacing: .3em; margin-top: -2cqw; }
+.overlay .tip { font-size: 3.6cqw; color: #f8d878; }
+.overlay .tip .pc { color: #bcbcbc; font-size: 3cqw; }
+.overlay h2 { font-size: 13cqw; font-weight: normal; }
+.overlay button {
+  background: #000; color: #fcfcfc; border: .8cqw solid #fcfcfc;
+  font-size: 6cqw; padding: 1.5cqw 5cqw; margin-top: 2cqw;
+}
+@media (hover: none) { .overlay .tip .pc { display: none; } }
+
+#msg {
+  position: absolute; left: 0; right: 0; top: 34%;
+  text-align: center; font-size: 14cqw; line-height: 1.1;
+  text-shadow: .8cqw .8cqw 0 #000; pointer-events: none;
+}
+#msg small { display: block; font-size: 5cqw; color: #fcfcfc; margin-top: 1cqw; }
+#msg.red { color: #f83800; }
+#msg.blue { color: #3cbcfc; }
+#msg.white { color: #fcfcfc; }
+#msg.curse { color: #f878f8; text-shadow: .8cqw .8cqw 0 #4428bc; text-align: right; padding-right: 6%; }
+#toast {
+  position: absolute; left: 0; right: 0; bottom: 5%;
+  text-align: center; font-size: 5cqw; color: #f8d878;
+  text-shadow: .5cqw .5cqw 0 #000; pointer-events: none;
+}
+
+.blink { animation: blink 1s steps(2) infinite; }
+@keyframes blink { 50% { opacity: .35; } }
+@keyframes flash { 50% { background: #fcfcfc; } }
+@keyframes shake { 50% { transform: translateX(3px); } }
+
+/* ---------- コントローラー（ファミコン風） ---------- */
+.panel {
+  background: #d8ccb0;
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  padding-bottom: env(safe-area-inset-bottom);
+  color: #7c0000; font-size: 13px;
+}
+#dpadArea { grid-area: dpad; gap: 6px; }
+#btnArea { grid-area: btns; gap: 10px; }
+
+#dpad { position: relative; width: min(38vw, 150px); aspect-ratio: 1; }
+#dpad .bar { position: absolute; background: #1c1c1c; border-radius: 4px; box-shadow: 0 4px 0 #000; }
+#dpad .h { left: 0; right: 0; top: 33.33%; height: 33.34%; }
+#dpad .v { top: 0; bottom: 0; left: 33.33%; width: 33.34%; }
+#dpad .arm { position: absolute; width: 33.34%; height: 33.34%; border-radius: 4px; }
+#dpad .up { top: 0; left: 33.33%; }
+#dpad .down { bottom: 0; left: 33.33%; }
+#dpad .left { left: 0; top: 33.33%; }
+#dpad .right { right: 0; top: 33.33%; }
+#dpad[data-y="-1"] .up, #dpad[data-y="1"] .down,
+#dpad[data-x="-1"] .left, #dpad[data-x="1"] .right { background: #5c5c5c; }
+#dpad .hub { position: absolute; left: 40%; top: 40%; width: 20%; height: 20%; border-radius: 50%; background: #2c2c2c; }
+
+.btnWrap { display: flex; flex-direction: column; align-items: center; gap: 4px; }
+.ab { display: flex; gap: 16px; align-items: flex-end; }
+.btnWrap.a { margin-bottom: 22px; }
+.round {
+  width: min(17vw, 68px); aspect-ratio: 1; border-radius: 50%; border: none;
+  background: #c8102e; color: #fff; font-size: 20px;
+  box-shadow: 0 5px 0 #6a0010, inset 0 -3px 0 rgba(0, 0, 0, .25);
+}
+.pill {
+  width: min(22vw, 88px); height: 30px; border-radius: 15px; border: none;
+  background: #4428bc; color: #fff; font-size: 14px;
+  box-shadow: 0 4px 0 #1c0c5c;
+}
+.round.pressed, .pill.pressed { transform: translateY(4px); box-shadow: 0 1px 0 #6a0010; }
+.low { filter: grayscale(.8) brightness(.85); }
+.pill.ready { background: #f878f8; color: #000; animation: blink .5s steps(2) infinite; }
+
+/* ---------- 横持ち：左右にコントローラー ---------- */
+@media (orientation: landscape) and (max-height: 600px) {
+  #app {
+    max-width: none;
+    grid-template-columns: 1fr auto 1fr;
+    grid-template-rows: auto 1fr;
+    grid-template-areas: "dpad hud btns" "dpad screen btns";
+  }
+  #screenWrap {
+    max-width: none; align-self: start;
+    width: calc((100vh - 36px) * 256 / 224);
+    width: calc((100dvh - 36px) * 256 / 224);
+  }
+  #hud { padding: 4px 6px; font-size: 13px; }
+  #dpad { width: min(18vw, 150px); }
+  .round { width: min(9vw, 64px); }
+}
