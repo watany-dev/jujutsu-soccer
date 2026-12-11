@@ -14,19 +14,24 @@
   const MATCH_FRAMES = 90 * 60;                   // 90秒
   const COST = { A: 15, B: 35, SP: 100 };
   const BIND_RANGE = 96;
-  const ENERGY_REGEN = 0.12;                      // 1フレームあたり
+  const ENERGY_REGEN = 0.24;                      // 1フレームあたり（約14/秒）
+  const DOMAIN_FRAMES = 240;                      // 領域展開の停止時間（4秒）
   const SHOT_SPEED = 4.0;
   const STEP = 1000 / 60;
 
   // バランス調整用パラメータ
   const TUNE = {
-    speed: [0.78, 1.0],    // [赤, 青] 青のほうが強い＝妨害しないと負ける
+    speed: [0.88, 0.95],   // [赤, 青] 青のほうが少し強い＝妨害しないと負ける
     shootRange: 80,        // この距離以内でシュートを狙う
     shootChance: 0.3,      // シュート圏内でボールに触れたときにシュートする確率
     shootError: 0.85,      // 1 = ゴール幅いっぱいまでばらつく
     gkReach: 44,           // GKが飛び出す距離
     gkSpeed: 1.5,          // GKの飛び出し速度倍率
     gkTrack: 0.8,          // GKがボールのY位置に寄る割合
+    enemyRegen: 0.4,       // 敵の呪術師の呪力回復（プレイヤー比）
+    enemySpeed: 1.2,       // 敵の呪術師の移動速度（プレイヤーは1.7）
+    enemyGap: 100,         // 敵が次の呪術を使うまでの最短フレーム
+    enemySaveAfter: 2400,  // 前回の領域展開からこのフレーム数たつと呪力をため始める
   };
 
   const C = {
@@ -37,6 +42,7 @@
     shadow: '#007000', shadow2: '#003000',
     purple: '#9878f8', deep: '#4428bc', curse: '#f878f8', yellow: '#f8d878',
     chain: '#bcbcbc', paper: '#fce0a8', uniform: '#000088', gold: '#f8b800',
+    enemy: '#a80020', ered: '#f83800', edeep: '#881400',
   };
 
   // ================= スプライト =================
@@ -80,6 +86,7 @@
   ];
   const SOR_LEGS = [['..u..u..', '.kk..kk.'], ['.u....u.', 'kk....kk']];
   const SOR_MAP = { h: C.black, s: C.skin, u: C.uniform, y: C.gold, k: C.black };
+  const ESOR_MAP = { h: C.white, s: C.skin, u: C.enemy, y: C.black, k: C.black };
   const HAIRS = ['#000000', '#503000', '#000000', '#881400', '#503000'];
 
   // ================= ユーティリティ =================
@@ -133,6 +140,7 @@
     kick: () => tone(180, 90, 0.04, 'square', 0.03),
     shoot: () => { noise(0.08, 0.06); tone(400, 120, 0.1, 'square', 0.05); },
     shot: () => tone(900, 200, 0.18, 'sawtooth', 0.05),
+    eshot: () => tone(500, 110, 0.2, 'sawtooth', 0.045),
     hit: () => { noise(0.12, 0.1); tone(150, 60, 0.12, 'square', 0.06); },
     bind: () => { tone(300, 300, 0.07, 'square', 0.05); tone(450, 450, 0.07, 'square', 0.05, 0.08); tone(600, 600, 0.14, 'square', 0.05, 0.16); },
     buzz: () => tone(110, 100, 0.12, 'square', 0.05),
@@ -192,23 +200,33 @@
     }
   })();
 
-  // 領域展開用のディザパターン
-  const domainPattern = (() => {
+  // 領域展開用のディザパターン（0: 自分 / 1: 敵）
+  const domainPatterns = ['#200040', '#400008'].map(col => {
     const c = document.createElement('canvas');
     c.width = 2; c.height = 2;
     const g = c.getContext('2d');
-    g.fillStyle = '#200040';
+    g.fillStyle = col;
     g.fillRect(0, 0, 1, 1); g.fillRect(1, 1, 1, 1);
     return ctx.createPattern(c, 'repeat');
-  })();
+  });
 
   // ================= ゲーム状態 =================
+  function makeSorcerer(team) {
+    return {
+      team, isSor: true, x: CX, y: team === 0 ? 218 : 18, vx: 0, vy: 0,
+      face: 1, anim: 0, moving: false, cast: 0,
+      energy: 50, castCd: 0, stun: 0, stunType: '',
+      gap: 0, lastSP: 0, fullSince: -1,
+    };
+  }
+
   const G = {
     state: 'title', demo: true, frame: 0, timer: 0,
     players: [], ball: { x: CX, y: CY, vx: 0, vy: 0, spin: 0 },
     score: [0, 0], time: MATCH_FRAMES, lastTouch: -1,
-    sor: { x: CX, y: 218, face: 1, anim: 0, moving: false, cast: 0 },
-    energy: 50, castCd: 0, lock: null, domain: 0, beam: null,
+    sor: makeSorcerer(0),     // プレイヤー（赤の味方）
+    esor: makeSorcerer(1),    // 敵の呪術師（青の味方・AI）
+    lock: null, domain: 0, domainTeam: -1, cutinTeam: 0, beams: [],
     shots: [], parts: [], msgT: 0, toastT: 0, youT: 0, fullNotified: false,
   };
 
@@ -234,11 +252,14 @@
     G.players = [...makeTeam(0), ...makeTeam(1)];
     G.score = [0, 0];
     G.time = MATCH_FRAMES;
-    G.energy = demo ? 0 : 50;
-    G.lock = null; G.domain = 0; G.beam = null;
+    G.sor = makeSorcerer(0);
+    G.esor = makeSorcerer(1);
+    G.sor.energy = demo ? 0 : 50;
+    G.esor.energy = 30;
+    G.esor.lastSP = G.frame;
+    G.lock = null; G.beams = [];
     G.shots = []; G.parts = [];
-    G.sor.x = CX; G.sor.y = 218; G.sor.cast = 0;
-    G.castCd = 0; G.fullNotified = false;
+    G.fullNotified = false;
     input.a = input.b = input.sp = false;
     kickoff();
     if (demo) {
@@ -257,9 +278,10 @@
       p.x = p.bx; p.y = p.by; p.vx = p.vy = 0;
       p.stun = 0; p.stunType = ''; p.kickCd = 20; p.moving = false; p.face = dir(p.team);
     }
+    for (const s of [G.sor, G.esor]) { s.stun = 0; s.stunType = ''; }
     Object.assign(G.ball, { x: CX, y: CY, vx: 0, vy: 0 });
     G.shots.length = 0;
-    G.domain = 0;
+    G.domain = 0; G.domainTeam = -1;
     G.lastTouch = -1;
   }
 
@@ -268,14 +290,14 @@
     G.frame++;
     if (G.msgT > 0 && --G.msgT === 0) msgEl.classList.add('hidden');
     if (G.toastT > 0 && --G.toastT === 0) toastEl.classList.add('hidden');
-    if (G.beam && --G.beam.t <= 0) G.beam = null;
+    for (let i = G.beams.length - 1; i >= 0; i--) if (--G.beams[i].t <= 0) G.beams.splice(i, 1);
     updateParts();
 
     switch (G.state) {
       case 'title': stepWorld(true); break;
       case 'play': stepWorld(false); break;
       case 'goal': {
-        if (!G.demo) updateSorcerer();
+        if (!G.demo) { updateSorcerer(); updateEnemy(); }
         const b = G.ball;
         b.x += b.vx; b.y += b.vy; b.vx *= 0.9; b.vy *= 0.9;
         b.x = clamp(b.x, P.l - GOAL_DEPTH + 1, P.r + GOAL_DEPTH - 2);
@@ -297,16 +319,17 @@
   }
 
   function stepWorld(demo) {
-    if (!demo) updateSorcerer();
+    if (!demo) { updateSorcerer(); updateEnemy(); }
     updatePlayers();
     separate();
     updateShots();
     updateBall();
-    if (G.domain > 0) G.domain--;
+    if (G.domain > 0 && --G.domain === 0) G.domainTeam = -1;
     if (G.youT > 0) G.youT--;
     if (!demo && G.state === 'play') {
-      G.energy = Math.min(100, G.energy + ENERGY_REGEN);
-      if (G.energy >= 100 && !G.fullNotified) {
+      G.sor.energy = Math.min(100, G.sor.energy + ENERGY_REGEN);
+      G.esor.energy = Math.min(100, G.esor.energy + ENERGY_REGEN * TUNE.enemyRegen);
+      if (G.sor.energy >= 100 && !G.fullNotified) {
         G.fullNotified = true;
         showToast('呪力MAX！ SPで領域展開', 90);
         SFX.ready();
@@ -478,16 +501,16 @@
   }
 
   // ---------- 呪術師 ----------
-  function updateSorcerer() {
-    const s = G.sor;
-    const dx = input.pdx || input.kdx, dy = input.pdy || input.kdy;
+  function moveSorcerer(s, dx, dy, speed) {
+    if (s.stun > 0) { s.moving = false; s.vx = s.vy = 0; return; }
     if (dx || dy) {
       const l = Math.hypot(dx, dy);
-      s.x += (dx / l) * 1.7; s.y += (dy / l) * 1.7;
+      s.vx = (dx / l) * speed; s.vy = (dy / l) * speed;
+      s.x += s.vx; s.y += s.vy;
       s.moving = true; s.anim++;
       if (dx) s.face = dx > 0 ? 1 : -1;
     } else {
-      s.moving = false;
+      s.moving = false; s.vx = s.vy = 0;
     }
     // 画面内かつピッチの外側だけを歩ける
     s.x = clamp(s.x, 5, W - 5); s.y = clamp(s.y, 12, H - 1);
@@ -497,21 +520,64 @@
       const m = Math.min(...pen);
       if (m === pen[0]) s.x = il; else if (m === pen[1]) s.x = ir; else if (m === pen[2]) s.y = it; else s.y = ib;
     }
-    if (s.cast > 0) s.cast--;
-    if (G.castCd > 0) G.castCd--;
-
-    const a = input.a, b = input.b, sp = input.sp;
-    input.a = input.b = input.sp = false;
-    if (G.state !== 'play') return;
-    if (sp) castDomain(); else if (b) castBind(); else if (a) castShot();
   }
 
-  function getTarget() {
-    if (G.lock && G.players.includes(G.lock)) return G.lock;
+  function tickSorcerer(s) {
+    if (s.cast > 0) s.cast--;
+    if (s.castCd > 0) s.castCd--;
+    if (s.stun > 0 && --s.stun === 0) s.stunType = '';
+  }
+
+  // プレイヤーの呪術師
+  function updateSorcerer() {
+    const s = G.sor;
+    moveSorcerer(s, input.pdx || input.kdx, input.pdy || input.kdy, 1.7);
+    tickSorcerer(s);
+    const a = input.a, b = input.b, sp = input.sp;
+    input.a = input.b = input.sp = false;
+    if (G.state !== 'play' || !(a || b || sp)) return;
+    if (s.stun > 0) { showToast(s.stunType === 'bind' ? 'しばられて動けない！' : 'ひるんで動けない！', 30); SFX.buzz(); return; }
+    if (sp) castDomain(s); else if (b) castBind(s, getTarget(s)); else if (a) castShot(s, getTarget(s));
+  }
+
+  // 敵の呪術師（AI）：上側の場外から赤チームを妨害する
+  function updateEnemy() {
+    const e = G.esor, b = G.ball;
+    let t = null, bd = Infinity;
+    for (const p of G.players) {
+      if (p.team !== 0 || p.stun > 0) continue;
+      const d = dist(p.x, p.y, b.x, b.y);
+      if (d < bd) { bd = d; t = p; }
+    }
+    let dx = 0;
+    if (t) { const wantX = clamp(t.x, 20, 236); if (Math.abs(wantX - e.x) > 4) dx = Math.sign(wantX - e.x); }
+    moveSorcerer(e, dx, e.y > 20 ? -1 : 0, TUNE.enemySpeed);
+    tickSorcerer(e);
+    if (G.state !== 'play' || e.stun > 0 || !t) return;
+
+    e.gap++;
+    if (e.energy >= 100) {
+      if (e.fullSince < 0) e.fullSince = G.frame;
+      if ((b.x > 120 && G.lastTouch === 0) || G.frame - e.fullSince > 180) { castDomain(e); return; }
+    }
+    const saving = G.frame - e.lastSP > TUNE.enemySaveAfter;
+    if (saving || e.gap < TUNE.enemyGap) return;
+    const ps = G.sor;
+    if (ps.stun <= 0 && e.energy >= 40 && dist(e.x, e.y, ps.x, ps.y) < 110 && Math.random() < 0.02) {
+      castShot(e, ps); e.gap = 0; return;      // 近づいてきたプレイヤーを撃つ
+    }
+    const d = dist(e.x, e.y, t.x, t.y);
+    if (bd < 10 && d < BIND_RANGE - 4 && e.energy >= COST.B + 10) { castBind(e, t); e.gap = 0; }
+    else if (e.energy >= 45 && d < 140 && e.gap > TUNE.enemyGap + 20) { castShot(e, t); e.gap = 0; }
+  }
+
+  // プレイヤーのねらい：ロックオン中の相手、なければ一番近い青の選手
+  function getTarget(s) {
+    if (G.lock && (G.lock === G.esor || G.players.includes(G.lock))) return G.lock;
     let best = null, bd = Infinity;
     for (const p of G.players) {
-      if (p.team !== 1) continue;
-      const d = dist(G.sor.x, G.sor.y, p.x, p.y) + (p.stun > 0 ? 1000 : 0);
+      if (p.team === s.team) continue;
+      const d = dist(s.x, s.y, p.x, p.y) + (p.stun > 0 ? 1000 : 0);
       if (d < bd) { bd = d; best = p; }
     }
     return best;
@@ -524,43 +590,53 @@
     e.classList.remove('shake'); void e.offsetWidth; e.classList.add('shake');
   }
 
-  // A: 呪弾（まっすぐ飛ぶ弾。当たった青選手はスタン。赤はすり抜け、ボールには当たる）
-  function castShot() {
-    if (G.castCd > 0) return;
-    if (G.energy < COST.A) return lowEnergy();
-    const t = getTarget(); if (!t) return;
-    const s = G.sor, sx = s.x, sy = s.y - 7;
-    const tt = (dist(sx, sy, t.x, t.y - 5) / SHOT_SPEED) * 0.7;  // 軽い偏差撃ち
-    const tx = t.x + t.vx * tt, ty = t.y - 5 + t.vy * tt;
+  const aimY = t => t.y - (t.isSor ? 6 : 5);
+
+  // A: 呪弾（まっすぐ飛ぶ弾。相手チームの選手と相手の呪術師に当たる。味方はすり抜け、ボールは弾く）
+  function castShot(s, t) {
+    const me = s === G.sor;
+    if (s.castCd > 0 || !t) return;
+    if (s.energy < COST.A) { if (me) lowEnergy(); return; }
+    const sx = s.x, sy = s.y - 7;
+    const tt = (dist(sx, sy, t.x, aimY(t)) / SHOT_SPEED) * 0.7;  // 軽い偏差撃ち
+    const tx = t.x + t.vx * tt, ty = aimY(t) + t.vy * tt;
     const a = Math.atan2(ty - sy, tx - sx);
-    G.shots.push({ x: sx, y: sy, vx: Math.cos(a) * SHOT_SPEED, vy: Math.sin(a) * SHOT_SPEED, life: 150, trail: [] });
-    G.energy -= COST.A; G.castCd = 14; s.cast = 14; s.face = tx >= sx ? 1 : -1;
-    SFX.shot();
+    G.shots.push({ team: s.team, x: sx, y: sy, vx: Math.cos(a) * SHOT_SPEED, vy: Math.sin(a) * SHOT_SPEED, life: 150, trail: [] });
+    s.energy -= COST.A; s.castCd = 14; s.cast = 14; s.face = tx >= sx ? 1 : -1;
+    (me ? SFX.shot : SFX.eshot)();
   }
 
-  // B: 呪縛（射程内のねらった相手を約3秒拘束）
-  function castBind() {
-    if (G.castCd > 0) return;
-    if (G.energy < COST.B) return lowEnergy();
-    const t = getTarget(); if (!t) return;
-    if (dist(G.sor.x, G.sor.y, t.x, t.y) > BIND_RANGE) { showToast('とどかない！ 近づけ', 50); SFX.buzz(); return; }
-    t.stun = 200; t.stunType = 'bind'; t.vx = t.vy = 0;
-    G.energy -= COST.B; G.castCd = 20; G.sor.cast = 20;
-    G.beam = { x1: G.sor.x, y1: G.sor.y - 7, x2: t.x, y2: t.y - 6, t: 14 };
-    burst(t.x, t.y - 6, C.paper, 10, 1);
+  // B: 呪縛（射程内の相手を約3秒拘束。呪術師にも効く）
+  function castBind(s, t) {
+    const me = s === G.sor;
+    if (s.castCd > 0 || !t) return;
+    if (s.energy < COST.B) { if (me) lowEnergy(); return; }
+    if (dist(s.x, s.y, t.x, t.y) > BIND_RANGE) { if (me) { showToast('とどかない！ 近づけ', 50); SFX.buzz(); } return; }
+    t.stun = t.isSor ? 150 : 200; t.stunType = 'bind'; t.vx = t.vy = 0;
+    s.energy -= COST.B; s.castCd = 20; s.cast = 20;
+    G.beams.push({ team: s.team, x1: s.x, y1: s.y - 7, x2: t.x, y2: aimY(t) - 1, t: 14 });
+    burst(t.x, aimY(t) - 1, C.paper, 10, 1);
     SFX.bind();
+    if (t === G.sor) showToast('敵の呪縛！ 動けない', 60);
+    else if (t === G.esor) showToast('敵の呪術師をしばった！', 50);
   }
 
-  // SP: 領域展開（呪力MAXで青チーム全員を5秒停止）
-  function castDomain() {
-    if (G.energy < COST.SP) { showToast('呪力MAXで発動できる', 50); SFX.buzz(); return; }
-    G.energy = 0; G.fullNotified = false; G.domain = 300;
+  // SP: 領域展開（呪力MAXで相手チーム全員を4秒停止。相手の領域は上書きして解除）
+  function castDomain(s) {
+    const me = s === G.sor;
+    if (s.energy < COST.SP) { if (me) { showToast('呪力MAXで発動できる', 50); SFX.buzz(); } return; }
+    const foe = 1 - s.team;
+    const overwrite = G.domain > 0 && G.domainTeam === foe;
+    s.energy = 0; s.lastSP = G.frame; s.fullSince = -1; s.castCd = 20;
+    if (me) G.fullNotified = false;
     for (const p of G.players) {
-      if (p.team !== 1) continue;
-      p.stun = Math.max(p.stun, 300); p.stunType = 'domain'; p.vx = p.vy = 0;
+      if (p.team === s.team && p.stunType === 'domain') { p.stun = 0; p.stunType = ''; }
+      if (p.team === foe) { p.stun = Math.max(p.stun, DOMAIN_FRAMES); p.stunType = 'domain'; p.vx = p.vy = 0; }
     }
+    G.domain = DOMAIN_FRAMES; G.domainTeam = s.team; G.cutinTeam = s.team;
     G.state = 'cutin'; G.timer = 80;
-    showMsg('領域展開', 'curse', 80, '青チーム 全員停止');
+    if (me) showMsg('領域展開', 'curse', 80, overwrite ? '敵の領域を上書き！' : '青チーム 全員停止');
+    else showMsg('敵の領域展開', 'enemy', 80, '赤チーム停止！ SPで上書き');
     SFX.domain();
     if (navigator.vibrate) navigator.vibrate(80);
   }
@@ -575,15 +651,24 @@
       if (--sh.life <= 0 || sh.x < -4 || sh.x > W + 4 || sh.y < -4 || sh.y > H + 4) {
         hit = true;
       } else {
+        const foe = 1 - sh.team;
         for (const p of G.players) {
-          if (p.team !== 1 || p.stun > 0) continue;   // 味方（赤）はすり抜ける
+          if (p.team !== foe || p.stun > 0) continue;   // 味方はすり抜ける
           if (dist(sh.x, sh.y, p.x, p.y - 5) < 6) { stunHit(p, sh); hit = true; break; }
+        }
+        const fs = foe === 1 ? G.esor : G.sor;
+        if (!hit && fs.stun <= 0 && dist(sh.x, sh.y, fs.x, fs.y - 6) < 6) {
+          fs.stun = 90; fs.stunType = 'hit';
+          burst(fs.x, fs.y - 6, sh.team === 0 ? C.curse : C.ered, 12, 1.5);
+          SFX.hit();
+          showToast(fs === G.sor ? '敵の呪弾をくらった！' : '敵の呪術師をひるませた！', 50);
+          hit = true;
         }
         const b = G.ball;
         if (!hit && dist(sh.x, sh.y, b.x, b.y - 1) < 3) {
           // ボールに当てると弾き飛ばせる（シュートを逸らすのにも使える）
           b.vx = sh.vx * 1.2; b.vy = sh.vy * 1.2; G.lastTouch = -1;
-          burst(sh.x, sh.y, C.curse, 8, 1.2); SFX.hit();
+          burst(sh.x, sh.y, sh.team === 0 ? C.curse : C.ered, 8, 1.2); SFX.hit();
           hit = true;
         }
       }
@@ -597,7 +682,7 @@
     p.y = clamp(p.y + sh.vy * 2, P.t + 4, P.b - 1);
     const b = G.ball;
     if (dist(p.x, p.y, b.x, b.y) < 12) { b.vx = sh.vx * 0.8; b.vy = sh.vy * 0.8; G.lastTouch = -1; }
-    burst(p.x, p.y - 6, C.curse, 12, 1.5);
+    burst(p.x, p.y - 6, sh.team === 0 ? C.curse : C.ered, 12, 1.5);
     SFX.hit();
   }
 
@@ -630,9 +715,33 @@
     }
   }
 
+  function drawStun(o, x, y) {
+    if (o.stun <= 0) return;
+    if (o.stunType === 'hit') {
+      const a = G.frame * 0.25;
+      ctx.fillStyle = C.yellow;
+      for (const k of [0, Math.PI]) ctx.fillRect(x + Math.round(Math.cos(a + k) * 4), y - 12 + Math.round(Math.sin(a + k)), 1, 1);
+    } else if (o.stunType === 'bind') {
+      ctx.fillStyle = C.chain;
+      for (let i = -5; i <= 5; i++) {
+        if ((i + 6 + (G.frame >> 2)) % 3 === 0) continue;
+        ctx.fillRect(x + i, y - 6 + (i & 1), 1, 1);
+        ctx.fillRect(x + i, y - 3 + ((i + 1) & 1), 1, 1);
+      }
+      if (o.stun > 40 || (G.frame >> 2) & 1) {
+        ctx.fillStyle = C.paper; ctx.fillRect(x - 1, y - 17, 3, 5);
+        ctx.fillStyle = C.red; ctx.fillRect(x, y - 16, 1, 3);
+      }
+    } else if (o.stunType === 'domain') {
+      ctx.fillStyle = o.team === 1 ? C.curse : C.ered;
+      const a = G.frame * 0.15;
+      ctx.fillRect(x + Math.round(Math.cos(a) * 5), y - 5 + Math.round(Math.sin(a) * 3), 1, 1);
+    }
+  }
+
   function teamMap(p) {
     let shirt = p.team === 0 ? (p.role === 'GK' ? C.gkR : C.red) : (p.role === 'GK' ? C.gkB : C.blue);
-    if (p.stunType === 'domain' && p.stun > 0 && (G.frame >> 2) & 1) shirt = C.curse;
+    if (p.stunType === 'domain' && p.stun > 0 && (G.frame >> 2) & 1) shirt = p.team === 1 ? C.curse : C.edeep;
     return { h: p.hair, s: C.skin, c: shirt, w: C.white, k: C.black };
   }
 
@@ -642,28 +751,7 @@
     const frame = p.moving && p.stun <= 0 ? (p.anim >> 3) & 1 : 0;
     const ox = p.stun > 100 && p.stunType === 'hit' ? ((G.frame >> 1) & 1 ? 1 : -1) : 0;
     drawSprite(SPR_P[frame], x - 4 + ox, y - 10, teamMap(p), p.face < 0);
-
-    if (p.stun <= 0) return;
-    if (p.stunType === 'hit') {
-      const a = G.frame * 0.25;
-      ctx.fillStyle = C.yellow;
-      for (const k of [0, Math.PI]) ctx.fillRect(x + Math.round(Math.cos(a + k) * 4), y - 12 + Math.round(Math.sin(a + k)), 1, 1);
-    } else if (p.stunType === 'bind') {
-      ctx.fillStyle = C.chain;
-      for (let i = -5; i <= 5; i++) {
-        if ((i + 6 + (G.frame >> 2)) % 3 === 0) continue;
-        ctx.fillRect(x + i, y - 6 + (i & 1), 1, 1);
-        ctx.fillRect(x + i, y - 3 + ((i + 1) & 1), 1, 1);
-      }
-      if (p.stun > 40 || (G.frame >> 2) & 1) {
-        ctx.fillStyle = C.paper; ctx.fillRect(x - 1, y - 17, 3, 5);
-        ctx.fillStyle = C.red; ctx.fillRect(x, y - 16, 1, 3);
-      }
-    } else if (p.stunType === 'domain') {
-      ctx.fillStyle = C.curse;
-      const a = G.frame * 0.15;
-      ctx.fillRect(x + Math.round(Math.cos(a) * 5), y - 5 + Math.round(Math.sin(a) * 3), 1, 1);
-    }
+    drawStun(p, x, y);
   }
 
   function drawBall() {
@@ -675,20 +763,30 @@
     ctx.fillStyle = C.black; ctx.fillRect(x + ox, y + oy, 1, 1);
   }
 
-  function drawSorcerer() {
-    const s = G.sor, x = Math.round(s.x), y = Math.round(s.y);
+  function drawSorcerer(s) {
+    const x = Math.round(s.x), y = Math.round(s.y), enemy = s.team === 1;
     ctx.fillStyle = C.shadow2; ctx.fillRect(x - 3, y + 1, 6, 1);
     const body = s.cast > 0 ? SOR_CAST : SOR_BODY;
     const legs = SOR_LEGS[s.moving ? (s.anim >> 3) & 1 : 0];
-    drawSprite(body.concat(legs), x - 4, y - 11, SOR_MAP, s.face < 0);
+    const ox = s.stun > 70 && s.stunType === 'hit' ? ((G.frame >> 1) & 1 ? 1 : -1) : 0;
+    drawSprite(body.concat(legs), x - 4 + ox, y - 11, enemy ? ESOR_MAP : SOR_MAP, s.face < 0);
     // 呪力のオーラ
-    const n = s.cast > 0 ? 6 : 3, r = s.cast > 0 ? 8 + (14 - s.cast) * 0.6 : 7;
-    for (let i = 0; i < n; i++) {
-      const a = G.frame * 0.08 + (i * Math.PI * 2) / n;
-      ctx.fillStyle = i % 2 ? C.purple : C.curse;
-      ctx.fillRect(x + Math.round(Math.cos(a) * r), y - 6 + Math.round(Math.sin(a) * r * 0.6), 1, 1);
+    if (s.stun <= 0) {
+      const n = s.cast > 0 ? 6 : 3, r = s.cast > 0 ? 8 + (14 - s.cast) * 0.6 : 7;
+      for (let i = 0; i < n; i++) {
+        const a = G.frame * 0.08 + (i * Math.PI * 2) / n;
+        ctx.fillStyle = enemy ? (i % 2 ? C.edeep : C.ered) : (i % 2 ? C.purple : C.curse);
+        ctx.fillRect(x + Math.round(Math.cos(a) * r), y - 6 + Math.round(Math.sin(a) * r * 0.6), 1, 1);
+      }
     }
-    if (G.youT > 0 && (G.frame >> 3) & 1) {
+    drawStun(s, x, y - 1);
+    if (enemy) {
+      // 敵の呪力ゲージ（頭上）
+      const w = Math.round(s.energy / 10);
+      ctx.fillStyle = C.black; ctx.fillRect(x - 6, y - 16, 12, 3);
+      ctx.fillStyle = s.energy >= 100 && (G.frame >> 3) & 1 ? C.white : C.ered;
+      ctx.fillRect(x - 5, y - 15, w, 1);
+    } else if (G.youT > 0 && (G.frame >> 3) & 1) {
       ctx.fillStyle = C.yellow;
       ctx.fillRect(x - 2, y - 17, 5, 1); ctx.fillRect(x - 1, y - 16, 3, 1); ctx.fillRect(x, y - 15, 1, 1);
     }
@@ -696,20 +794,24 @@
 
   function drawShots() {
     for (const sh of G.shots) {
-      ctx.fillStyle = C.deep;
+      const [c1, c2, c3] = sh.team === 0 ? [C.deep, C.curse, C.purple] : [C.edeep, C.ered, C.yellow];
+      ctx.fillStyle = c1;
       for (let k = 0; k < sh.trail.length; k += 2) ctx.fillRect(Math.round(sh.trail[k]), Math.round(sh.trail[k + 1]), 1, 1);
       const x = Math.round(sh.x), y = Math.round(sh.y);
-      ctx.fillStyle = C.curse; ctx.fillRect(x - 1, y - 1, 3, 3);
-      ctx.fillStyle = (G.frame >> 1) & 1 ? C.white : C.purple; ctx.fillRect(x, y, 1, 1);
+      ctx.fillStyle = c2; ctx.fillRect(x - 1, y - 1, 3, 3);
+      ctx.fillStyle = (G.frame >> 1) & 1 ? C.white : c3; ctx.fillRect(x, y, 1, 1);
     }
   }
 
-  function drawBeam() {
-    const bm = G.beam, n = Math.ceil(dist(bm.x1, bm.y1, bm.x2, bm.y2) / 2);
-    ctx.fillStyle = (G.frame >> 1) & 1 ? C.curse : C.purple;
-    for (let i = 0; i <= n; i++) {
-      const t = i / n;
-      ctx.fillRect(Math.round(bm.x1 + (bm.x2 - bm.x1) * t), Math.round(bm.y1 + (bm.y2 - bm.y1) * t + Math.sin(i + G.frame) * 1.5), 1, 1);
+  function drawBeams() {
+    for (const bm of G.beams) {
+      const n = Math.max(1, Math.ceil(dist(bm.x1, bm.y1, bm.x2, bm.y2) / 2));
+      const alt = (G.frame >> 1) & 1;
+      ctx.fillStyle = bm.team === 0 ? (alt ? C.curse : C.purple) : (alt ? C.ered : C.edeep);
+      for (let i = 0; i <= n; i++) {
+        const t = i / n;
+        ctx.fillRect(Math.round(bm.x1 + (bm.x2 - bm.x1) * t), Math.round(bm.y1 + (bm.y2 - bm.y1) * t + Math.sin(i + G.frame) * 1.5), 1, 1);
+      }
     }
   }
 
@@ -718,11 +820,11 @@
   }
 
   function drawReticle() {
-    const t = getTarget(); if (!t) return;
+    const t = getTarget(G.sor); if (!t) return;
     const locked = G.lock === t;
     if (!locked && (G.frame >> 4) % 4 === 3) return;
     const inRange = dist(G.sor.x, G.sor.y, t.x, t.y) <= BIND_RANGE;
-    const x = Math.round(t.x), y = Math.round(t.y) - 5, r = 7;
+    const x = Math.round(t.x), y = Math.round(aimY(t)), r = 7;
     ctx.fillStyle = inRange ? C.curse : C.net;
     for (const [sx, sy] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) {
       const cx = x + sx * r, cy = y + sy * r;
@@ -737,32 +839,36 @@
 
   function drawDomainBg() {
     if (G.domain < 60 && (G.frame >> 2) & 1) return;   // 終わりかけは点滅
-    ctx.fillStyle = domainPattern;
+    ctx.fillStyle = domainPatterns[G.domainTeam];
     ctx.fillRect(0, 0, W, H);
-    ctx.fillStyle = C.curse;
+    ctx.fillStyle = G.domainTeam === 0 ? C.curse : C.ered;
     for (let i = 0; i < 6; i++) ctx.fillRect((Math.random() * W) | 0, (Math.random() * H) | 0, 1, 1);
   }
 
   function drawCutin() {
+    const enemy = G.cutinTeam === 1;
     ctx.fillStyle = C.black; ctx.fillRect(0, 64, W, 96);
-    ctx.fillStyle = C.deep;
+    ctx.fillStyle = enemy ? C.edeep : C.deep;
     for (let i = 0; i < 14; i++) ctx.fillRect((Math.random() * W) | 0, 66 + ((Math.random() * 92) | 0), 20 + ((Math.random() * 40) | 0), 1);
-    ctx.fillStyle = C.curse; ctx.fillRect(0, 64, W, 2); ctx.fillRect(0, 158, W, 2);
-    drawSprite(SOR_CAST.concat(SOR_LEGS[0]), 24, 68, SOR_MAP, false, 7);
+    ctx.fillStyle = enemy ? C.ered : C.curse; ctx.fillRect(0, 64, W, 2); ctx.fillRect(0, 158, W, 2);
+    drawSprite(SOR_CAST.concat(SOR_LEGS[0]), 24, 68, enemy ? ESOR_MAP : SOR_MAP, false, 7);
   }
 
   function draw() {
     ctx.drawImage(bg, 0, 0);
-    if (G.domain > 0 && G.state !== 'title') drawDomainBg();
+    if (G.domain > 0 && G.domainTeam >= 0 && G.state !== 'title') drawDomainBg();
 
     const ents = G.players.map(p => ({ y: p.y, f: () => drawPlayer(p) }));
     ents.push({ y: G.ball.y, f: drawBall });
-    if (G.state !== 'title') ents.push({ y: G.sor.y, f: drawSorcerer });
+    if (G.state !== 'title') {
+      ents.push({ y: G.sor.y, f: () => drawSorcerer(G.sor) });
+      ents.push({ y: G.esor.y, f: () => drawSorcerer(G.esor) });
+    }
     ents.sort((a, b) => a.y - b.y);
     for (const e of ents) e.f();
 
     drawShots();
-    if (G.beam) drawBeam();
+    drawBeams();
     drawParts();
     if (G.state === 'play' || G.state === 'goal') drawReticle();
     if (G.state === 'cutin') drawCutin();
@@ -774,7 +880,7 @@
   function updateHud() {
     const v = hudCache.v;
     const sec = Math.ceil(G.time / 60);
-    const e = Math.floor(G.energy);
+    const e = Math.floor(G.sor.energy);
     if (v.r !== G.score[0]) { v.r = G.score[0]; hudEls.sR.textContent = v.r; }
     if (v.b !== G.score[1]) { v.b = G.score[1]; hudEls.sB.textContent = v.b; }
     if (v.sec !== sec) { v.sec = sec; hudEls.time.textContent = sec; hudEls.timeBox.classList.toggle('hurry', sec <= 10); }
@@ -862,16 +968,16 @@
   const muteBtn = $('mute');
   muteBtn.addEventListener('click', () => { muted = !muted; muteBtn.classList.toggle('off', muted); initAudio(); });
 
-  // 画面タップで青の選手をロックオン
+  // 画面タップで青の選手・敵の呪術師をロックオン
   cvs.addEventListener('pointerdown', e => {
     initAudio();
     if (G.state !== 'play' && G.state !== 'goal') return;
     const r = cvs.getBoundingClientRect();
     const x = ((e.clientX - r.left) / r.width) * W, y = ((e.clientY - r.top) / r.height) * H;
     let best = null, bd = 16;
-    for (const p of G.players) {
+    for (const p of [...G.players, G.esor]) {
       if (p.team !== 1) continue;
-      const d = dist(x, y, p.x, p.y - 5);
+      const d = dist(x, y, p.x, aimY(p));
       if (d < bd) { bd = d; best = p; }
     }
     if (best && best !== G.lock) { G.lock = best; SFX.lock(); showToast('ロックオン', 30); }
